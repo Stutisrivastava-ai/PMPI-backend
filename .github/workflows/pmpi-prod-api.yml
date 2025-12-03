@@ -1,0 +1,73 @@
+name: pmpi-prod-api-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      build-version:
+        description: 'The build version or Docker image tag to release'
+        required: true
+env:
+  ACR_LOGIN_SERVER: ${{ secrets.ACR_LOGIN_SERVER }}
+  ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+  ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+  READ_GITHUB_TOKEN: ${{ secrets.READ_GITHUB_TOKEN }}
+  SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+jobs:
+  deploy:
+    name: Deploy To Production
+    runs-on: ubuntu-latest
+
+    # Setting build timeout .
+    timeout-minutes: 2
+
+    steps:
+     #  To Checkout the code.
+      - name: Check out code
+        uses: actions/checkout@v2
+
+      # For ACR login.
+      - name: Docker Login
+        uses: azure/docker-login@v1
+        with:
+          login-server: ${{ env.ACR_LOGIN_SERVER }}
+          username: ${{ env.ACR_USERNAME }}
+          password: ${{ env.ACR_PASSWORD }}
+
+
+      # This command builds and push the image to ACR
+      - name: Deploy in Azure VM for Production
+        env:
+          PRIVATE_KEY: ${{ secrets.PROD_AZURE_VM_PRIVATE_KEY  }}
+          HOSTNAME : ${{ secrets.PROD_AZURE_VM_HOST  }}
+          USER_NAME : ${{ secrets.PROD_AZURE_VM_USER  }}
+          PACKAGE_VERSION: ${{ github.event.inputs.build-version }}
+        run: |
+          echo $PACKAGE_VERSION
+          echo "$PRIVATE_KEY" > private_key && chmod 600 private_key
+          ssh -i private_key -o 'StrictHostKeyChecking=no' ${USER_NAME}@${HOSTNAME} "
+          docker login ${{ env.ACR_LOGIN_SERVER }} -u ${{ env.ACR_USERNAME }} -p ${{ env.ACR_PASSWORD }} && \
+          docker pull wmppmpi.azurecr.io/pmpi-api:$PACKAGE_VERSION && \
+          docker rm -f pmpi-api && \
+          docker run -d \
+              --network=wmp-pmpi \
+              --name pmpi-api \
+              --restart=unless-stopped \
+              --memory="200m" \
+              --cpus="0.15" \
+              --log-driver json-file \
+              --log-opt tag="{{.Name}}" \
+              --log-opt max-size=1m \
+              --log-opt max-file=3 \
+              --env-file /home/azureuser/.env \
+              -p 0.0.0.0:8000:8000 wmppmpi.azurecr.io/pmpi-api:$PACKAGE_VERSION && \
+          docker image prune -af"
+
+      # This will only send slack message on job failure
+      - name: Post to Slack - error
+        uses: act10ns/slack@v1
+        if: failure()
+        with:
+         status: ${{ job.status }}
+         steps: ${{ toJson(steps) }}
+         channel: '#cicd-cxo'

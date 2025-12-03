@@ -1,0 +1,62 @@
+{
+  "name": "@wmp-pmpi/pmpi-api",
+  "version": "1.0.42",
+  "main": "app.js",
+  "pre-commit": {
+    "silent": true,
+    "run": [
+      "check_branch",
+      "lint"
+    ]
+  },
+  "scripts": {
+    "check_branch": "bash ./pre-commit.sh",
+    "start": "node app.js",
+    "dev": "nodemon app.js",
+    "version": "echo $npm_package_version",
+    "lint": "eslint .",
+    "lint-fix": "eslint . --fix",
+    "test": "jest",
+    "test:watch": "jest --watch",
+    "test:coverage": "jest --coverage",
+    "build-docker-prod": "docker build -f src/prod/Dockerfile --build-arg GITHUB_TOKEN=$READ_GITHUB_TOKEN --build-arg VERSION=$(node -e 'console.log(`${process.env.npm_package_version}`);') -t $(node -e 'console.log(`${process.env.npm_package_name}:${process.env.npm_package_version}`.slice(1));') .",
+    "docker-tag": "docker tag $(node -e 'console.log(`${process.env.npm_package_name}:${process.env.npm_package_version}`.slice(1));') wmppmpi.azurecr.io/pmpi-api:$(node -e 'console.log(`${process.env.npm_package_version}`);')",
+    "push-docker-image": "npm run build-docker-prod && npm run docker-tag && docker push wmppmpi.azurecr.io/pmpi-api:$(node -e 'console.log(`${process.env.npm_package_version}`);')"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "description": "",
+  "dependencies": {
+    "@azure/communication-email": "^1.0.0",
+    "@azure/storage-blob": "^12.27.0",
+    "@wmp-pmpi/pmpi-db": "1.0.23",
+    "axios": "^1.12.2",
+    "bcrypt": "^6.0.0",
+    "bunyan": "^1.8.15",
+    "cors": "^2.8.5",
+    "dotenv": "^17.2.1",
+    "exceljs": "^4.4.0",
+    "express": "^4.17.1",
+    "express-rate-limit": "^8.0.1",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "mysql2": "^3.14.3",
+    "node-cron": "^4.2.1",
+    "pre-commit": "^1.2.2",
+    "sequelize": "^6.37.7",
+    "xss-clean": "^0.1.4"
+  },
+  "devDependencies": {
+    "babel-eslint": "^10.1.0",
+    "eslint": "^7.21.0",
+    "jest": "^29.0.0",
+    "nodemon": "^3.1.10",
+    "supertest": "^6.3.0"
+  },
+  "overrides": {
+    "pre-commit": {
+      "cross-spawn": "^7.0.0"
+    }
+  }
+}

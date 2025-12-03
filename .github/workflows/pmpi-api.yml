@@ -1,0 +1,206 @@
+name: pmpi-api
+
+on:
+  push:
+    branches:
+      - dev
+  workflow_dispatch:
+    branches:
+      - master
+
+env:
+  ACR_LOGIN_SERVER: ${{ secrets.ACR_LOGIN_SERVER }}
+  ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+  ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+  READ_GITHUB_TOKEN: ${{ secrets.READ_GITHUB_TOKEN }}
+  SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+jobs:
+  CheckBranch:
+    name: Test Branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+
+    steps:
+      - name: Take manual approval for master branch
+        uses: trstringer/manual-approval@v1
+        with:
+          secret: ${{ github.TOKEN }}
+          approvers: mukulsri , vikasraghav-wmp, Akashsrivastavawingmanpartners
+          minimum-approvals: 1
+        if: github.ref == 'refs/heads/master'
+
+  eslint:
+    name: Run ESLint
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Clone repository into runner
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+      
+      # Setup of npm authentication 
+      - name: Setup npm authentication
+        run: |
+          npm config --location=project set @wmp-pmpi:registry=https://npm.pkg.github.com/ && \
+          npm config --location=project set "//npm.pkg.github.com/:_authToken"=${READ_GITHUB_TOKEN} && \
+          npm install && \
+          rm -fv .npmrc ~/.npmrc
+
+      # Install dependencies in a clean state
+      - name: Install dependencies
+        run: npm ci
+
+      # Run linting script to check code style & errors
+      - name: Run ESLint
+        run: npm run lint
+
+  Build:
+    needs: [ CheckBranch, eslint ]
+    name: Build Image and Push to ACR
+    runs-on: ubuntu-latest
+    # Setting build timeout .
+    timeout-minutes: 4
+
+    steps:
+      #  To Checkout the code.
+      - name: Check out code
+        uses: actions/checkout@v2
+
+      # For ACR login.
+      - name: Docker Login
+        uses: azure/docker-login@v1
+        with:
+          login-server: ${{ env.ACR_LOGIN_SERVER }}
+          username: ${{ env.ACR_USERNAME }}
+          password: ${{ env.ACR_PASSWORD }}
+
+      # This command builds and push the image to ACR
+      - name: Build and Push Docker image
+        run: npm run push-docker-image
+
+      # This will only send slack message on job failure
+      - name: Post to Slack - error
+        uses: act10ns/slack@v1
+        if: failure()
+        with:
+          status: ${{ job.status }}
+          steps: ${{ toJson(steps) }}
+          channel: '#cicd-cxo'
+
+  DeployDev:
+    needs: [ CheckBranch, Build ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+
+    steps:
+      - name: Use Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v3
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      #  To Checkout the code.
+      - name: Check out code
+        uses: actions/checkout@v2
+
+      # Set Node Env
+      - name: Set Package version in env
+        run: echo "PACKAGE_VERSION=$(npm run version --silent)" >> $GITHUB_ENV
+
+      #Deploy the Azure in develop
+      - name: Deploy in Azure VM for develop
+        env:
+          PRIVATE_KEY: ${{ secrets.AZURE_VM_PRIVATE_KEY  }}
+          HOSTNAME : ${{ secrets.AZURE_VM_HOST  }}
+          USER_NAME : ${{ secrets.AZURE_VM_USER  }}
+        run: |
+          echo $PACKAGE_VERSION
+          echo "$PRIVATE_KEY" > private_key && chmod 600 private_key
+          ssh -i private_key -o 'StrictHostKeyChecking=no' ${USER_NAME}@${HOSTNAME} "
+          docker login ${{ env.ACR_LOGIN_SERVER }} -u ${{ env.ACR_USERNAME }} -p ${{ env.ACR_PASSWORD }} && \
+          docker pull wmppmpi.azurecr.io/pmpi-api:$PACKAGE_VERSION && \
+          docker rm -f pmpi-api && \
+          docker run -d \
+            --network=wmp-pmpi \
+            --name pmpi-api \
+            --restart=unless-stopped \
+            --memory="200m" \
+            --cpus="0.15" \
+            --log-driver=loki \
+            --log-opt loki-url="http://localhost:3900/loki/api/v1/push" \
+            --log-opt loki-external-labels=container_name=pmpi-api,env=dev,service=api \
+            --env-file /home/azureuser/.env \
+            -p 0.0.0.0:8000:8000 wmppmpi.azurecr.io/pmpi-api:$PACKAGE_VERSION && \
+          docker image prune -af"
+        if: github.ref == 'refs/heads/dev'
+
+      #slack notification send to the wmp-cxo channel
+      - name: Slack Notification
+        uses: act10ns/slack@v1
+        with:
+          status: ${{ job.status }}
+          steps: ${{ toJson(steps) }}
+          channel: '#cicd-cxo'
+        if: github.ref == 'refs/heads/dev'
+
+  DeployQA:
+    needs: [ CheckBranch, Build ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+
+    # Set Node Env
+    steps:
+      - name: Use Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v3
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      #  To Checkout the code.
+      - name: Check out code
+        uses: actions/checkout@v2
+
+      - name: Set Package version in env
+        run: echo "PACKAGE_VERSION=$(npm run version --silent)" >> $GITHUB_ENV
+
+      #Deploy in Qa azure vm.
+      - name: Deploy in Azure VM for develop
+        env:
+          PRIVATE_KEY: ${{ secrets.QA_AZURE_VM_PRIVATE_KEY  }}
+          HOSTNAME : ${{ secrets.QA_AZURE_VM_HOST  }}
+          USER_NAME : ${{ secrets.QA_AZURE_VM_USER  }}
+        run: |
+          echo $PACKAGE_VERSION
+          echo "$PRIVATE_KEY" > private_key && chmod 600 private_key
+          ssh -i private_key -o 'StrictHostKeyChecking=no' ${USER_NAME}@${HOSTNAME} "
+          docker login ${{ env.ACR_LOGIN_SERVER }} -u ${{ env.ACR_USERNAME }} -p ${{ env.ACR_PASSWORD }} && \
+          docker pull wmppmpi.azurecr.io/pmpi-api:$PACKAGE_VERSION && \
+          docker rm -f pmpi-api && \
+          docker run -d \
+              --network=wmp-pmpi \
+              --name pmpi-api \
+              --restart=unless-stopped \
+              --memory="200m" \
+              --cpus="0.15" \
+              --log-driver=loki \
+              --log-opt loki-url="http://localhost:3800/loki/api/v1/push" \
+              --log-opt loki-external-labels=container_name=pmpi-api,env=dev,service=api \
+              --env-file /home/azureuser/.env \
+              -p 0.0.0.0:8000:8000 wmppmpi.azurecr.io/pmpi-api:$PACKAGE_VERSION && \
+          docker image prune -af"
+        if: github.ref == 'refs/heads/master'
+
+      #slack notification send to the wmp-cxo channel
+      - name: Slack Notification
+        uses: act10ns/slack@v1
+        with:
+          status: ${{ job.status }}
+          steps: ${{ toJson(steps) }}
+          channel: '#cicd-cxo'
+        if: github.ref == 'refs/heads/master'

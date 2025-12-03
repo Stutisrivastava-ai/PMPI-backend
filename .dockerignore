@@ -1,0 +1,16 @@
+node_modules
+npm-debug.log
+dist
+node_modules/
+logs/
+releases/
+build/
+.vscode/
+.idea/
+.postman/
+.env-sample
+.editorconfig
+.travis.yml
+.DS_Store
+.firebase/
+.npmrc
